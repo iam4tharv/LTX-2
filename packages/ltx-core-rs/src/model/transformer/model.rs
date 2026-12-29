@@ -2,12 +2,16 @@
 //!
 //! Port of `ltx_core/model/transformer/model.py`.
 
+use std::path::Path;
+
 use candle_core::{Result, Tensor};
 use candle_nn::{linear, Linear, Module, VarBuilder};
+use serde_json::Value;
 
 use super::adaln::{adaln_embedding_coefficient, AdaLayerNormSingle, PixArtAlphaTextProjection};
 use super::block::{BasicAVTransformerBlock, ModalityInput, TransformerConfig};
 use super::rope::{precompute_freqs_cis, LTXRopeType};
+use crate::loader::inspect_safetensors_header;
 use crate::utils::{rms_norm, to_denoised_tensor};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +94,92 @@ impl Default for LTXModelConfig {
             ff_bias: true,
             audio_ff_bias: true,
         }
+    }
+}
+
+impl LTXModelConfig {
+    /// Parse `LTXModelConfig` directly from a `.safetensors` checkpoint's `config` metadata.
+    pub fn from_safetensors_metadata(path: impl AsRef<Path>) -> Result<Self> {
+        let info = inspect_safetensors_header(path.as_ref())?;
+        let raw_cfg = info.metadata.get("config").ok_or_else(|| {
+            candle_core::Error::Msg("missing 'config' metadata in transformer safetensors".into())
+        })?;
+        let root: Value = serde_json::from_str(raw_cfg)
+            .map_err(|e| candle_core::Error::Msg(format!("invalid transformer config JSON: {e}")))?;
+        let t = root.get("transformer").unwrap_or(&root);
+
+        let mut cfg = Self::default();
+        if let Some(v) = t.get("num_attention_heads").and_then(Value::as_u64) {
+            cfg.num_attention_heads = v as usize;
+        }
+        if let Some(v) = t.get("attention_head_dim").and_then(Value::as_u64) {
+            cfg.attention_head_dim = v as usize;
+        }
+        if let Some(v) = t.get("in_channels").and_then(Value::as_u64) {
+            cfg.in_channels = v as usize;
+        }
+        if let Some(v) = t.get("out_channels").and_then(Value::as_u64) {
+            cfg.out_channels = v as usize;
+        }
+        if let Some(v) = t.get("num_layers").and_then(Value::as_u64) {
+            cfg.num_layers = v as usize;
+        }
+        if let Some(v) = t.get("cross_attention_dim").and_then(Value::as_u64) {
+            cfg.cross_attention_dim = v as usize;
+        }
+        if let Some(v) = t.get("norm_eps").and_then(Value::as_f64) {
+            cfg.norm_eps = v;
+        }
+        if let Some(v) = t.get("positional_embedding_theta").and_then(Value::as_f64) {
+            cfg.positional_embedding_theta = v;
+        }
+        if let Some(arr) = t.get("positional_embedding_max_pos").and_then(Value::as_array) {
+            cfg.positional_embedding_max_pos = arr
+                .iter()
+                .filter_map(|x| x.as_u64().map(|n| n as usize))
+                .collect();
+        }
+        if let Some(v) = t.get("timestep_scale_multiplier").and_then(Value::as_f64) {
+            cfg.timestep_scale_multiplier = v;
+        }
+        if let Some(v) = t.get("audio_num_attention_heads").and_then(Value::as_u64) {
+            cfg.audio_num_attention_heads = v as usize;
+        }
+        if let Some(v) = t.get("audio_attention_head_dim").and_then(Value::as_u64) {
+            cfg.audio_attention_head_dim = v as usize;
+        }
+        if let Some(v) = t.get("audio_out_channels").and_then(Value::as_u64) {
+            cfg.audio_in_channels = v as usize;
+            cfg.audio_out_channels = v as usize;
+        }
+        if let Some(v) = t.get("audio_cross_attention_dim").and_then(Value::as_u64) {
+            cfg.audio_cross_attention_dim = v as usize;
+        }
+        if let Some(arr) = t
+            .get("audio_positional_embedding_max_pos")
+            .and_then(Value::as_array)
+        {
+            cfg.audio_positional_embedding_max_pos = arr
+                .iter()
+                .filter_map(|x| x.as_u64().map(|n| n as usize))
+                .collect();
+        }
+        if let Some(v) = t.get("av_ca_timestep_scale_multiplier").and_then(Value::as_f64) {
+            cfg.av_ca_timestep_scale_multiplier = v;
+        }
+        if let Some(v) = t.get("apply_gated_attention").and_then(Value::as_bool) {
+            cfg.apply_gated_attention = v;
+        }
+        if let Some(v) = t.get("cross_attention_adaln").and_then(Value::as_bool) {
+            cfg.cross_attention_adaln = v;
+        }
+        if let Some(v) = t.get("ff_bias").and_then(Value::as_bool) {
+            cfg.ff_bias = v;
+        }
+        if let Some(v) = t.get("audio_ff_bias").and_then(Value::as_bool) {
+            cfg.audio_ff_bias = v;
+        }
+        Ok(cfg)
     }
 }
 
